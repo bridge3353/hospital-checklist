@@ -2,9 +2,9 @@ name: YouTube Autocomplete Monitor
 
 on:
   schedule:
-    # GitHub cron은 UTC 기준: 00:00 UTC = 09:00 KST, 09:00 UTC = 18:00 KST
-    - cron: "0 0 * * *"
-    - cron: "0 9 * * *"
+    # GitHub cron은 UTC 기준: 23:45 UTC = 08:45 KST, 08:45 UTC = 17:45 KST (:00 정시 대기열 지연 방지)
+    - cron: "45 23 * * *"
+    - cron: "45 8 * * *"
   workflow_dispatch:
 
 permissions:
@@ -26,6 +26,8 @@ jobs:
           python-version: "3.12"
 
       - name: Run monitor (check + render)
+        env:
+          CRON_SCHEDULE: ${{ github.event.schedule }}
         run: python scripts/run_monitor.py
 
       - name: Commit and push

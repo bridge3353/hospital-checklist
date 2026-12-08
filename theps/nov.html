@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>더성형외과 유튜브 시크릿 자동완성 실시간 모니터링 관제센터</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Apple SD Gothic Neo", sans-serif; background: #F8FAFC; color: #0F172A; padding: 24px; }
+        .header { background: #FFFFFF; border-radius: 16px; padding: 24px 32px; margin-bottom: 24px; border: 1px solid #E2E8F0; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05); }
+        .header-top { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 16px; margin-bottom: 20px; }
+        .header h1 { font-size: 24px; font-weight: 800; color: #0F172A; }
+        .header-meta { font-size: 13px; color: #64748B; }
+        .kpi-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; }
+        .kpi-card { background: #F1F5F9; border-radius: 12px; padding: 18px 20px; border: 1px solid #E2E8F0; }
+        .kpi-title { font-size: 13px; color: #64748B; font-weight: 600; margin-bottom: 6px; }
+        .kpi-value { font-size: 26px; font-weight: 800; color: #0F172A; }
+        .kpi-sub { font-size: 12px; color: #94A3B8; margin-top: 4px; }
+        .month-tab-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 22px; flex-wrap: wrap; background: #FFFFFF; padding: 12px 20px; border-radius: 12px; border: 1px solid #E2E8F0; }
+        .month-tab-label { font-size: 13px; font-weight: 800; color: #334155; }
+        .month-tab { display: inline-flex; align-items: center; padding: 9px 18px; border-radius: 10px; text-decoration: none; font-size: 13px; font-weight: 700; color: #475569; background: #F1F5F9; transition: all 0.2s ease; border: 1px solid #CBD5E1; }
+        .month-tab:hover { background: #E2E8F0; color: #0F172A; }
+        .month-tab.active { background: linear-gradient(135deg, #2563EB, #1D4ED8); color: #FFFFFF; border-color: #1D4ED8; box-shadow: 0 4px 10px rgba(37,99,235,0.25); }
+        .goal-banner { background: linear-gradient(135deg, #ECFDF5, #D1FAE5); border: 2px solid #10B981; border-radius: 14px; padding: 16px 22px; margin-bottom: 22px; display: flex; align-items: center; gap: 16px; box-shadow: 0 4px 12px rgba(16,185,129,0.15); }
+        .goal-banner-icon { font-size: 28px; }
+        .goal-banner-title { font-size: 16px; font-weight: 800; color: #065F46; }
+        .goal-banner-desc { font-size: 13px; color: #047857; margin-top: 4px; }
+        .today-card-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; margin-bottom: 24px; }
+        .today-card { background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 14px; padding: 20px; box-shadow: 0 2px 4px rgba(0,0,0,0.03); }
+        .today-card-top { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 14px; gap: 10px; }
+        .today-kw-query { font-size: 11px; color: #64748B; font-weight: 600; text-transform: uppercase; }
+        .today-kw-title { font-size: 16px; font-weight: 800; color: #0F172A; margin-top: 2px; }
+        .badge-contract-day { background: #FEF3C7; color: #92400E; font-size: 12px; font-weight: 800; padding: 4px 10px; border-radius: 9999px; border: 1px solid #FCD34D; white-space: nowrap; }
+        .badge-contract-day.goal { background: linear-gradient(135deg, #10B981, #059669); color: white; border: none; }
+        .today-card-slots { display: flex; flex-direction: column; gap: 8px; }
+        .slot-item { display: flex; justify-content: space-between; align-items: center; background: #F8FAFC; padding: 10px 14px; border-radius: 8px; border: 1px solid #F1F5F9; font-size: 13px; }
+        .slot-badge.ok { background: #D1FAE5; color: #065F46; font-weight: 800; padding: 3px 10px; border-radius: 6px; }
+        .slot-badge.fail { background: #FEE2E2; color: #991B1B; font-weight: 700; padding: 3px 10px; border-radius: 6px; }
+        .slot-badge.wait { background: #F1F5F9; color: #94A3B8; font-weight: 600; padding: 3px 10px; border-radius: 6px; }
+        .table-wrap { background: #FFFFFF; border-radius: 16px; border: 1px solid #E2E8F0; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05); overflow-x: auto; margin-bottom: 24px; }
+        table { width: 100%; border-collapse: collapse; text-align: center; font-size: 13px; min-width: 800px; }
+        th, td { padding: 10px 12px; border-bottom: 1px solid #E2E8F0; }
+        th { background: #F8FAFC; color: #475569; font-weight: 700; }
+        .kw-th { background: #0F172A; color: #FFFFFF; font-size: 14px; padding: 12px; }
+        .sub-th { background: #F1F5F9; font-size: 12px; }
+        tr.today-row { background: #EFF6FF; font-weight: 700; }
+        tr.weekend-row { background: #F8FAFC; }
+        .badge-ok { color: #059669; font-weight: 800; }
+        .badge-fail { color: #CBD5E1; font-weight: 700; }
+        .badge-wait { background: #F1F5F9; color: #64748B; font-size: 11px; padding: 3px 8px; border-radius: 6px; font-weight: 600; display: inline-block; }
+        .badge-judge-ok { background: #D1FAE5; color: #065F46; padding: 3px 8px; border-radius: 6px; font-weight: 800; font-size: 12px; }
+        .badge-judge-half { background: #FEF3C7; color: #92400E; padding: 3px 8px; border-radius: 6px; font-weight: 800; font-size: 12px; }
+        .badge-judge-fail { color: #94A3B8; font-size: 12px; }
+        .cell-yellow-badge strong { background: #FEF08A; color: #854D0E; padding: 3px 8px; border-radius: 6px; }
+        .cell-goal-reached strong { background: linear-gradient(135deg, #10B981, #059669); color: white; padding: 4px 10px; border-radius: 6px; font-weight: 800; box-shadow: 0 2px 6px rgba(16,185,129,0.3); }
+        .cell-summary-goal { background: #ECFDF5; color: #065F46; font-size: 14px; font-weight: 800; text-align: center; }
+        .cell-summary { background: #F8FAFC; color: #334155; font-size: 13px; text-align: center; }
+        .footer { text-align: center; font-size: 12px; color: #94A3B8; margin-top: 32px; padding-bottom: 24px; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div class="header-top">
+            <div>
+                <h1>🎥 더성형외과 유튜브 자동완성 실시간 모니터링 관제센터</h1>
+                <div class="header-meta">24시간 클라우드 무인 자동 점검 · 매일 09:00 / 18:00 정기 점검 갱신</div>
+            </div>
+            <div>
+                <span style="display: inline-block; padding: 6px 14px; background: #EFF6FF; color: #1D4ED8; border: 1px solid #BFDBFE; border-radius: 9999px; font-size: 12px; font-weight: 800;">더성형외과 전용 관제센터</span>
+            </div>
+        </div>
+        <div class="kpi-row">
+            <div class="kpi-card">
+                <div class="kpi-title">모니터링 대상 키워드</div>
+                <div class="kpi-value">1개</div>
+                <div class="kpi-sub">완전 분리 단독 관제</div>
+            </div>
+            <div class="kpi-card">
+                <div class="kpi-title">보장 계약 기준</div>
+                <div class="kpi-value">30일 단위</div>
+                <div class="kpi-sub">오전/오후 0.5일 합산 보장제</div>
+            </div>
+        </div>
+    </div>
+
+    <div class="month-tab-bar">
+        <span class="month-tab-label">📅 점검 월 선택:</span>
+        <a href="dec.html" class="month-tab ">2026년 12월 (진행중)</a><a href="nov.html" class="month-tab active">2026년 11월 내역</a><a href="oct.html" class="month-tab ">2026년 10월 내역</a><a href="sep.html" class="month-tab ">2026년 9월 내역</a>
+    </div>
+    
+
+    <div class="today-card-grid">
+        
+        <div class="today-card">
+            <div class="today-card-top">
+                <div>
+                    <span class="today-kw-query">검색어: 모티바</span>
+                    <h3 class="today-kw-title">모티바 더성형외과</h3>
+                </div>
+                <span class="badge-contract-day">보장 27.5일차 (잔여 2.5일)</span>
+            </div>
+            <div class="today-card-slots">
+                <div class="slot-item">
+                    <span class="slot-label">마지막 오전 (11-30)</span>
+                    <span class="slot-badge ok">✔ 노출 정상</span>
+                </div>
+                <div class="slot-item">
+                    <span class="slot-label">마지막 오후 (11-30)</span>
+                    <span class="slot-badge ok">✔ 노출 정상</span>
+                </div>
+            </div>
+        </div>
+        
+    </div>
+
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th rowspan="2" style="width: 70px;">날짜</th>
+                    <th rowspan="2" style="width: 50px;">요일</th>
+                    <th colspan="4" class="kw-th">🔍 모티바 더성형외과 (모티바)</th>
+
+                </tr>
+                <tr>
+                    <th class="sub-th">오전 09:00</th><th class="sub-th">오후 18:00</th><th class="sub-th">당일 인정</th><th class="sub-th">보장 일차</th>
+
+                </tr>
+            </thead>
+            <tbody>
+                <tr class="weekend-row"><td><strong>11/01</strong></td><td style="color: #DC2626;"><strong>일</strong></td><td><span class="badge-fail">x</span></td><td><span class="badge-fail">x</span></td><td><span class="badge-judge-fail">미노출</span></td><td class="cell-unexposed">x</td></tr>
+<tr><td><strong>11/02</strong></td><td><strong>월</strong></td><td><span class="badge-fail">x</span></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-judge-half">◑ 0.5일 노출</span></td><td class="cell-yellow-badge"><strong>6.5일차</strong></td></tr>
+<tr><td><strong>11/03</strong></td><td><strong>화</strong></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-fail">x</span></td><td><span class="badge-judge-half">◑ 0.5일 노출</span></td><td class="cell-yellow-badge"><strong>7일차</strong></td></tr>
+<tr><td><strong>11/04</strong></td><td><strong>수</strong></td><td><span class="badge-fail">x</span></td><td><span class="badge-fail">x</span></td><td><span class="badge-judge-fail">미노출</span></td><td class="cell-unexposed">x</td></tr>
+<tr><td><strong>11/05</strong></td><td><strong>목</strong></td><td><span class="badge-fail">x</span></td><td><span class="badge-fail">x</span></td><td><span class="badge-judge-fail">미노출</span></td><td class="cell-unexposed">x</td></tr>
+<tr><td><strong>11/06</strong></td><td><strong>금</strong></td><td><span class="badge-fail">x</span></td><td><span class="badge-fail">x</span></td><td><span class="badge-judge-fail">미노출</span></td><td class="cell-unexposed">x</td></tr>
+<tr class="weekend-row"><td><strong>11/07</strong></td><td style="color: #2563EB;"><strong>토</strong></td><td><span class="badge-fail">x</span></td><td><span class="badge-fail">x</span></td><td><span class="badge-judge-fail">미노출</span></td><td class="cell-unexposed">x</td></tr>
+<tr class="weekend-row"><td><strong>11/08</strong></td><td style="color: #DC2626;"><strong>일</strong></td><td><span class="badge-fail">x</span></td><td><span class="badge-fail">x</span></td><td><span class="badge-judge-fail">미노출</span></td><td class="cell-unexposed">x</td></tr>
+<tr><td><strong>11/09</strong></td><td><strong>월</strong></td><td><span class="badge-fail">x</span></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-judge-half">◑ 0.5일 노출</span></td><td class="cell-yellow-badge"><strong>7.5일차</strong></td></tr>
+<tr><td><strong>11/10</strong></td><td><strong>화</strong></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-judge-ok">★ 1일 노출</span></td><td class="cell-yellow-badge"><strong>8.5일차</strong></td></tr>
+<tr><td><strong>11/11</strong></td><td><strong>수</strong></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-judge-ok">★ 1일 노출</span></td><td class="cell-yellow-badge"><strong>9.5일차</strong></td></tr>
+<tr><td><strong>11/12</strong></td><td><strong>목</strong></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-fail">x</span></td><td><span class="badge-judge-half">◑ 0.5일 노출</span></td><td class="cell-yellow-badge"><strong>10일차</strong></td></tr>
+<tr><td><strong>11/13</strong></td><td><strong>금</strong></td><td><span class="badge-fail">x</span></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-judge-half">◑ 0.5일 노출</span></td><td class="cell-yellow-badge"><strong>10.5일차</strong></td></tr>
+<tr class="weekend-row"><td><strong>11/14</strong></td><td style="color: #2563EB;"><strong>토</strong></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-judge-ok">★ 1일 노출</span></td><td class="cell-yellow-badge"><strong>11.5일차</strong></td></tr>
+<tr class="weekend-row"><td><strong>11/15</strong></td><td style="color: #DC2626;"><strong>일</strong></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-judge-ok">★ 1일 노출</span></td><td class="cell-yellow-badge"><strong>12.5일차</strong></td></tr>
+<tr><td><strong>11/16</strong></td><td><strong>월</strong></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-judge-ok">★ 1일 노출</span></td><td class="cell-yellow-badge"><strong>13.5일차</strong></td></tr>
+<tr><td><strong>11/17</strong></td><td><strong>화</strong></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-judge-ok">★ 1일 노출</span></td><td class="cell-yellow-badge"><strong>14.5일차</strong></td></tr>
+<tr><td><strong>11/18</strong></td><td><strong>수</strong></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-judge-ok">★ 1일 노출</span></td><td class="cell-yellow-badge"><strong>15.5일차</strong></td></tr>
+<tr><td><strong>11/19</strong></td><td><strong>목</strong></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-judge-ok">★ 1일 노출</span></td><td class="cell-yellow-badge"><strong>16.5일차</strong></td></tr>
+<tr><td><strong>11/20</strong></td><td><strong>금</strong></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-judge-ok">★ 1일 노출</span></td><td class="cell-yellow-badge"><strong>17.5일차</strong></td></tr>
+<tr class="weekend-row"><td><strong>11/21</strong></td><td style="color: #2563EB;"><strong>토</strong></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-judge-ok">★ 1일 노출</span></td><td class="cell-yellow-badge"><strong>18.5일차</strong></td></tr>
+<tr class="weekend-row"><td><strong>11/22</strong></td><td style="color: #DC2626;"><strong>일</strong></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-judge-ok">★ 1일 노출</span></td><td class="cell-yellow-badge"><strong>19.5일차</strong></td></tr>
+<tr><td><strong>11/23</strong></td><td><strong>월</strong></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-judge-ok">★ 1일 노출</span></td><td class="cell-yellow-badge"><strong>20.5일차</strong></td></tr>
+<tr><td><strong>11/24</strong></td><td><strong>화</strong></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-judge-ok">★ 1일 노출</span></td><td class="cell-yellow-badge"><strong>21.5일차</strong></td></tr>
+<tr><td><strong>11/25</strong></td><td><strong>수</strong></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-judge-ok">★ 1일 노출</span></td><td class="cell-yellow-badge"><strong>22.5일차</strong></td></tr>
+<tr><td><strong>11/26</strong></td><td><strong>목</strong></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-judge-ok">★ 1일 노출</span></td><td class="cell-yellow-badge"><strong>23.5일차</strong></td></tr>
+<tr><td><strong>11/27</strong></td><td><strong>금</strong></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-judge-ok">★ 1일 노출</span></td><td class="cell-yellow-badge"><strong>24.5일차</strong></td></tr>
+<tr class="weekend-row"><td><strong>11/28</strong></td><td style="color: #2563EB;"><strong>토</strong></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-judge-ok">★ 1일 노출</span></td><td class="cell-yellow-badge"><strong>25.5일차</strong></td></tr>
+<tr class="weekend-row"><td><strong>11/29</strong></td><td style="color: #DC2626;"><strong>일</strong></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-judge-ok">★ 1일 노출</span></td><td class="cell-yellow-badge"><strong>26.5일차</strong></td></tr>
+<tr><td><strong>11/30</strong></td><td><strong>월</strong></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-ok">✔ 노출</span></td><td><span class="badge-judge-ok">★ 1일 노출</span></td><td class="cell-yellow-badge"><strong>27.5일차</strong></td></tr>
+
+                <tr>
+                    <td><strong>30일 보장 현황</strong></td><td>-</td><td colspan="4" class="cell-summary">현재 <strong>27.5일</strong> / 30일 보장 (잔여 <strong>2.5일</strong>)</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+
+    <div class="footer">
+        ⚡ GitHub Actions Cloud Automation Engine · 365일 24시간 무중단 가동
+    </div>
+</body>
+</html>

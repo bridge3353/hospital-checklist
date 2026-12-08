@@ -154,7 +154,7 @@ def get_monthly_matrix(year, month, keywords, records, carry_over=True):
                 "day_credit": credit,
                 "best_rank": best_rank,
                 "consecutive_count": cnt,
-                "is_30_reached": (cnt == 30.0 or (cnt == 0.0 and prev >= 29.5))
+                "is_30_reached": (cnt >= 30.0)
             }
 
         days_data.append({
@@ -166,6 +166,30 @@ def get_monthly_matrix(year, month, keywords, records, carry_over=True):
         })
 
     return days_data
+
+def month_filename(year, month):
+    mapping = {
+        (2026, 9): "sep.html",
+        (2026, 10): "oct.html",
+        (2026, 11): "nov.html",
+        (2026, 12): "dec.html",
+    }
+    return mapping.get((year, month), f"{year}-{month:02d}.html")
+
+def iter_months(start_year, start_month, end_year, end_month):
+    months = []
+    y, m = start_year, start_month
+    while (y, m) <= (end_year, end_month):
+        months.append((y, m))
+        m += 1
+        if m > 12:
+            m = 1
+            y += 1
+    return months
+
+def fmt_days(val):
+    v = round(float(val), 1)
+    return str(int(v)) if v == int(v) else str(v)
 
 def render_html(year, month, hosp_slug, settings, records):
     now_kst = datetime.now(KST)
@@ -205,21 +229,22 @@ def render_html(year, month, hosp_slug, settings, records):
     for kw in keywords:
         kid = kw["id"]
         cnt = target_summary_row["results"].get(kid, {}).get("consecutive_count", 0) if target_summary_row else 0
-        rem = max(0, 30 - int(cnt))
+        rem_str = fmt_days(max(0.0, 30.0 - float(cnt)))
         if kid in completed_30_dict:
             reach_date = completed_30_dict[kid]
-            summary_text = f'🎉 <strong>30일 노출 보장 완주! ({reach_date} 달성)</strong><br><span style="font-size:12px;color:#059669;font-weight:700;">다음 사이클 누적: {cnt}일차</span>'
+            next_cnt = 0.0 if float(cnt) >= 30.0 else float(cnt)
+            summary_text = f'🎉 <strong>30일 노출 보장 완주! ({reach_date} 달성)</strong><br><span style="font-size:12px;color:#059669;font-weight:700;">다음 사이클 누적: {fmt_days(next_cnt)}일차</span>'
             summary_cls = 'cell-summary-goal'
-        elif cnt == 30:
+        elif cnt >= 30:
             summary_text = '🎉 <strong>30일 노출 보장 완료!</strong>'
             summary_cls = 'cell-summary-goal'
         else:
-            summary_text = f'현재 <strong>{cnt}일</strong> / 30일 보장 (잔여 <strong>{rem}일</strong>)'
+            summary_text = f'현재 <strong>{fmt_days(cnt)}일</strong> / 30일 보장 (잔여 <strong>{rem_str}일</strong>)'
             summary_cls = 'cell-summary'
         total_summary_tds += f'<td colspan="4" class="{summary_cls}">{summary_text}</td>'
 
     # Cards
-    is_past_month = (today_row is None and last_row is not None)
+    is_past_month = ((year, month) < (now_kst.year, now_kst.month))
     detail_cards = ""
     for kw in keywords:
         kid = kw["id"]
@@ -231,14 +256,14 @@ def render_html(year, month, hosp_slug, settings, records):
         pm_badge = '<span class="slot-badge ok">✔ 노출 정상</span>' if (pm_rec and pm_rec.get("is_exposed")) else ('<span class="slot-badge fail">✘ 미노출</span>' if pm_rec else '<span class="slot-badge wait">점검 대기</span>')
 
         cnt = kr.get("consecutive_count", 0)
-        rem = max(0, 30 - int(cnt))
+        rem_str = fmt_days(max(0.0, 30.0 - float(cnt)))
         if kid in completed_30_dict:
             reach_date = completed_30_dict[kid]
             cnt_badge = f'<span class="badge-contract-day goal" style="background:linear-gradient(135deg, #059669, #047857);color:#ffffff;">🎉 30일 완주! ({reach_date} 달성)</span>'
-        elif cnt == 30:
+        elif cnt >= 30:
             cnt_badge = '<span class="badge-contract-day goal">🎉 30일 보장 완료!</span>'
         else:
-            cnt_badge = f'<span class="badge-contract-day">보장 {cnt}일차 (잔여 {rem}일)</span>'
+            cnt_badge = f'<span class="badge-contract-day">보장 {fmt_days(cnt)}일차 (잔여 {rem_str}일)</span>'
 
         slot1_label = f"마지막 오전 ({target_summary_row['date'][5:]})" if is_past_month else "🌅 오전 09:00 점검"
         slot2_label = f"마지막 오후 ({target_summary_row['date'][5:]})" if is_past_month else "🌇 오후 18:00 점검"
@@ -292,10 +317,26 @@ def render_html(year, month, hosp_slug, settings, records):
             if d_str > today_str:
                 td_cells += '<td class="cell-future">-</td><td class="cell-future">-</td><td class="cell-future">-</td><td class="cell-future">-</td>'
             else:
-                am_html = '<td><span class="badge-ok">✔ 노출</span></td>' if (am_rec and am_rec.get("is_exposed")) else '<td><span class="badge-fail">x</span></td>'
-                pm_html = '<td><span class="badge-ok">✔ 노출</span></td>' if (pm_rec and pm_rec.get("is_exposed")) else '<td><span class="badge-fail">x</span></td>'
+                if am_rec:
+                    am_html = '<td><span class="badge-ok">✔ 노출</span></td>' if am_rec.get("is_exposed") else '<td><span class="badge-fail">x</span></td>'
+                elif is_today:
+                    am_html = '<td><span class="badge-wait">점검 대기</span></td>'
+                else:
+                    am_html = '<td><span class="badge-fail">x</span></td>'
 
-                if credit == 1.0:
+                if pm_rec:
+                    pm_html = '<td><span class="badge-ok">✔ 노출</span></td>' if pm_rec.get("is_exposed") else '<td><span class="badge-fail">x</span></td>'
+                elif is_today:
+                    pm_html = '<td><span class="badge-wait">점검 대기</span></td>'
+                else:
+                    pm_html = '<td><span class="badge-fail">x</span></td>'
+
+                if is_today and not pm_rec:
+                    if am_rec and am_rec.get("is_exposed"):
+                        judge_html = '<td><span class="badge-judge-half">오전 인정 (0.5일)</span></td>'
+                    else:
+                        judge_html = '<td><span class="badge-wait">진행중</span></td>'
+                elif credit == 1.0:
                     judge_html = '<td><span class="badge-judge-ok">★ 1일 노출</span></td>'
                 elif credit == 0.5:
                     judge_html = '<td><span class="badge-judge-half">◑ 0.5일 노출</span></td>'
@@ -305,10 +346,11 @@ def render_html(year, month, hosp_slug, settings, records):
                     judge_html = '<td><span class="badge-judge-fail">미노출</span></td>'
 
                 if is_exp:
-                    if is_30 or cnt == 30:
-                        day_html = '<td class="cell-goal-reached" title="30일 보장 만기 달성!"><strong>30일차 🎉</strong></td>'
+                    if is_30 or cnt >= 30.0:
+                        disp_30 = "30" if cnt == 30.0 else fmt_days(cnt)
+                        day_html = f'<td class="cell-goal-reached" title="30일 보장 만기 달성!"><strong>{disp_30}일차 🎉</strong></td>'
                     else:
-                        day_html = f'<td class="cell-yellow-badge"><strong>{cnt}일차</strong></td>'
+                        day_html = f'<td class="cell-yellow-badge"><strong>{fmt_days(cnt)}일차</strong></td>'
                 else:
                     day_html = '<td class="cell-unexposed">x</td>'
 
@@ -332,11 +374,17 @@ def render_html(year, month, hosp_slug, settings, records):
         </div>
         '''
 
+    month_tabs = []
+    for m_y, m_m in reversed(iter_months(2026, 9, now_kst.year, now_kst.month)):
+        fname = month_filename(m_y, m_m)
+        is_curr = (m_y == now_kst.year and m_m == now_kst.month)
+        label = f"{m_y}년 {m_m}월 (진행중)" if is_curr else f"{m_y}년 {m_m}월 내역"
+        active_cls = "active" if (year == m_y and month == m_m) else ""
+        month_tabs.append(f'<a href="{fname}" class="month-tab {active_cls}">{label}</a>')
+
     month_tab_bar = f'''<div class="month-tab-bar">
         <span class="month-tab-label">📅 점검 월 선택:</span>
-        <a href="nov.html" class="month-tab {"active" if month == 11 else ""}">2026년 11월 (진행중)</a>
-        <a href="oct.html" class="month-tab {"active" if month == 10 else ""}">2026년 10월 내역 (보장 달성)</a>
-        <a href="sep.html" class="month-tab {"active" if month == 9 else ""}">2026년 9월 내역 (완료)</a>
+        {"".join(month_tabs)}
     </div>'''
 
     html = f"""<!DOCTYPE html>
@@ -388,6 +436,7 @@ def render_html(year, month, hosp_slug, settings, records):
         tr.weekend-row {{ background: #F8FAFC; }}
         .badge-ok {{ color: #059669; font-weight: 800; }}
         .badge-fail {{ color: #CBD5E1; font-weight: 700; }}
+        .badge-wait {{ background: #F1F5F9; color: #64748B; font-size: 11px; padding: 3px 8px; border-radius: 6px; font-weight: 600; display: inline-block; }}
         .badge-judge-ok {{ background: #D1FAE5; color: #065F46; padding: 3px 8px; border-radius: 6px; font-weight: 800; font-size: 12px; }}
         .badge-judge-half {{ background: #FEF3C7; color: #92400E; padding: 3px 8px; border-radius: 6px; font-weight: 800; font-size: 12px; }}
         .badge-judge-fail {{ color: #94A3B8; font-size: 12px; }}
@@ -406,7 +455,7 @@ def render_html(year, month, hosp_slug, settings, records):
                 <div class="header-meta">24시간 클라우드 무인 자동 점검 · 매일 09:00 / 18:00 정기 점검 갱신</div>
             </div>
             <div>
-                <a href="../" style="text-decoration: none; padding: 8px 16px; background: #0F172A; color: white; border-radius: 8px; font-size: 13px; font-weight: 700;">← 전체 병원 포털</a>
+                <span style="display: inline-block; padding: 6px 14px; background: #EFF6FF; color: #1D4ED8; border: 1px solid #BFDBFE; border-radius: 9999px; font-size: 12px; font-weight: 800;">{h_name} 전용 관제센터</span>
             </div>
         </div>
         <div class="kpi-row">
@@ -460,6 +509,7 @@ def render_html(year, month, hosp_slug, settings, records):
     return html
 
 def main():
+    render_only = "--render-only" in sys.argv
     print("=" * 60)
     print("🚀 [Cloud Monitor & Static Site Builder Running]")
     print("=" * 60)
@@ -475,73 +525,88 @@ def main():
     time_str = now_kst.strftime("%H:%M:%S")
     hour = now_kst.hour
 
-    slot = "오전 09:00" if hour < 14 else "오후 18:00"
-    # 레코드 id는 기존 최대값 기준으로 부여 (로컬/클라우드 병합 시 충돌 방지)
-    next_id = max([r.get("id", 0) for r in records] + [0]) + 1
+    cron_sched = os.environ.get("CRON_SCHEDULE", "").strip()
+    if cron_sched in ("45 23 * * *", "0 0 * * *"):
+        slot = "오전 09:00"
+    elif cron_sched in ("45 8 * * *", "0 9 * * *"):
+        slot = "오후 18:00"
+        if hour < 6:
+            date_str = (now_kst - timedelta(days=1)).strftime("%Y-%m-%d")
+    else:
+        slot = "오전 09:00" if hour < 14 else "오후 18:00"
 
-    # 2. Check keywords
-    all_kws = settings.get("keywords", [])
-    active_kws = [k for k in all_kws if k.get("active", True)]
-    new_records_count = 0
+    if not render_only:
+        # 레코드 id는 기존 최대값 기준으로 부여 (로컬/클라우드 병합 시 충돌 방지)
+        next_id = max([r.get("id", 0) for r in records] + [0]) + 1
 
-    print(f"[*] Checking {len(active_kws)} active keywords for {date_str} {slot}...")
-    for k in active_kws:
-        res = check_youtube_autocomplete(k["query"], k["target"])
-        rec = {
-            "id": next_id,
-            "timestamp": f"{date_str} {time_str}",
-            "date": date_str,
-            "time": time_str,
-            "slot": slot,
-            "keyword_id": k["id"],
-            "query": k["query"],
-            "target": k["target"],
-            "display_name": k["display_name"],
-            "is_exposed": 1 if res["is_exposed"] else 0,
-            "rank": res["rank"],
-            "matched_text": res["matched_text"],
-            "suggestions_json": json.dumps(res["suggestions"], ensure_ascii=False),
-            "contract_day": 0
-        }
-        # Update or append
-        existing_idx = None
-        for idx, r in enumerate(records):
-            if r["date"] == date_str and slot_key(r["slot"]) == slot_key(slot) and r["keyword_id"] == k["id"]:
-                existing_idx = idx
-                break
+        # 2. Check keywords
+        all_kws = settings.get("keywords", [])
+        active_kws = [k for k in all_kws if k.get("active", True)]
+        new_records_count = 0
 
-        if existing_idx is not None:
-            records[existing_idx] = rec
-        else:
-            records.append(rec)
-            next_id += 1
-            new_records_count += 1
+        print(f"[*] Checking {len(active_kws)} active keywords for {date_str} {slot}...")
+        for k in active_kws:
+            res = check_youtube_autocomplete(k["query"], k["target"])
+            rec = {
+                "id": next_id,
+                "timestamp": f"{date_str} {time_str}",
+                "date": date_str,
+                "time": time_str,
+                "slot": slot,
+                "keyword_id": k["id"],
+                "query": k["query"],
+                "target": k["target"],
+                "display_name": k["display_name"],
+                "is_exposed": 1 if res["is_exposed"] else 0,
+                "rank": res["rank"],
+                "matched_text": res["matched_text"],
+                "suggestions_json": json.dumps(res["suggestions"], ensure_ascii=False),
+                "contract_day": 0
+            }
+            # Update or append
+            existing_idx = None
+            for idx, r in enumerate(records):
+                if r["date"] == date_str and slot_key(r["slot"]) == slot_key(slot) and r["keyword_id"] == k["id"]:
+                    existing_idx = idx
+                    break
 
-        print(f"  - [{k['hospital']}] {k['display_name']} -> exposed={res['is_exposed']}, rank={res['rank']}")
+            if existing_idx is not None:
+                records[existing_idx] = rec
+            else:
+                records.append(rec)
+                next_id += 1
+                new_records_count += 1
 
-    # Save records.json
-    with open(RECORDS_FILE, "w", encoding="utf-8") as f:
-        json.dump(records, f, ensure_ascii=False, indent=2)
-    print(f"✔ Saved records.json ({len(records)} total records, +{new_records_count} new)")
+            print(f"  - [{k['hospital']}] {k['display_name']} -> exposed={res['is_exposed']}, rank={res['rank']}")
 
-    # 3. Render HTMLs for all hospitals
-    for hosp in ["secret", "oho", "cellislab"]:
+        # Save records.json
+        with open(RECORDS_FILE, "w", encoding="utf-8") as f:
+            json.dump(records, f, ensure_ascii=False, indent=2)
+        print(f"✔ Saved records.json ({len(records)} total records, +{new_records_count} new)")
+    else:
+        print("[*] --render-only mode: skipping live API checks, rendering HTML from records.json")
+
+    # 3. Render HTMLs for all hospitals in settings
+    target_hospitals = list(settings.get("hospitals", {}).keys())
+    months_to_render = iter_months(2026, 9, now_kst.year, now_kst.month)
+    default_file = month_filename(now_kst.year, now_kst.month)
+
+    for hosp in target_hospitals:
         h_dir = os.path.join(BASE_DIR, hosp)
         os.makedirs(h_dir, exist_ok=True)
 
-        for m in [9, 10, 11]:
-            html = render_html(2026, m, hosp, settings, records)
-            fname = "sep.html" if m == 9 else ("oct.html" if m == 10 else "nov.html")
+        for y, m in months_to_render:
+            html = render_html(y, m, hosp, settings, records)
+            fname = month_filename(y, m)
             with open(os.path.join(h_dir, fname), "w", encoding="utf-8") as f:
                 f.write(html)
 
-        # index.html (기본은 11월 대시보드로 직통 연결)
-        default_file = "nov.html"
+        # index.html (현재 월 대시보드로 직통 연결)
         with open(os.path.join(h_dir, "index.html"), "w", encoding="utf-8") as f:
             with open(os.path.join(h_dir, default_file), "r", encoding="utf-8") as rf:
                 f.write(rf.read())
 
-    print("✔ Rendered all HTML dashboards (9, 10, 11) successfully!")
+    print(f"✔ Rendered HTML dashboards for {len(target_hospitals)} hospitals across {len(months_to_render)} months successfully!")
     print("=" * 60)
 
 if __name__ == "__main__":
