@@ -2,6 +2,7 @@
 import os
 import sys
 import json
+import time
 import urllib.request
 import urllib.parse
 import re
@@ -21,46 +22,74 @@ def slot_key(slot):
         return "AM"
     return "PM"
 
-def check_youtube_autocomplete(query, target):
-    url = f"https://suggestqueries.google.com/complete/search?client=youtube&ds=yt&hl=ko&gl=KR&q={urllib.parse.quote(query)}"
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
-    try:
-        req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=10) as res:
-            raw = res.read().decode("utf-8", errors="ignore")
-        match = re.search(r'window\.google\.ac\.h\((.*)\)', raw)
-        if match:
-            data = json.loads(match.group(1))
-            suggestions = [item[0] for item in data[1]] if len(data) > 1 else []
-        else:
-            suggestions = []
-    except Exception as e:
-        print(f"Error fetching [{query}]: {e}")
-        suggestions = []
-
-    clean_target = target.replace(" ", "").lower()
-    is_exposed = False
-    rank = None
-    matched_text = ""
-
-    for i, s in enumerate(suggestions[:10], 1):
-        clean_s = s.replace(" ", "").lower()
-        if clean_target in clean_s:
-            rank = i
-            matched_text = s
-            # 10위 밖(10위 이상)은 미노출 처리 (1~9위만 유효 노출)
-            if rank < 10:
-                is_exposed = True
-            else:
-                is_exposed = False
-            break
-
-    return {
-        "is_exposed": is_exposed,
-        "rank": rank,
-        "matched_text": matched_text,
-        "suggestions": suggestions[:10]
+def _fetch_yt_suggestions(query):
+    encoded_q = urllib.parse.quote(query)
+    urls = [
+        f"https://www.youtube.com/complete/search?ds=yt&hl=ko&gl=KR&client=youtube&gs_ri=youtube&ytvs=1&cp={len(query)}&q={encoded_q}",
+        f"https://suggestqueries.google.com/complete/search?client=youtube&ds=yt&hl=ko&gl=KR&q={encoded_q}",
+    ]
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Accept-Language": "ko-KR,ko;q=0.9",
     }
+    for url in urls:
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=10) as res:
+                raw = res.read().decode("utf-8", errors="ignore")
+            match = re.search(r'\((.*)\)', raw)
+            if match:
+                data = json.loads(match.group(1))
+            else:
+                data = json.loads(raw.lstrip(")]}'\n "))
+            if len(data) > 1 and isinstance(data[1], list):
+                return [item[0] if isinstance(item, list) else str(item) for item in data[1]]
+        except Exception as e:
+            print(f"Error fetching [{query}] from {url[:45]}: {e}")
+    return []
+
+def _eval_suggestions(suggestions, clean_target):
+    for i, s in enumerate(suggestions[:10], 1):
+        if clean_target in s.replace(" ", "").lower():
+            return (i < 10), i, s, suggestions[:10]
+    return False, None, "", suggestions[:10]
+
+def check_youtube_autocomplete(query, target, samples=5, cached_samples=None):
+    clean_target = target.replace(" ", "").lower()
+    if cached_samples is None:
+        cached_samples = []
+        for idx in range(samples):
+            if idx > 0:
+                time.sleep(0.12)
+            sugs = _fetch_yt_suggestions(query)
+            if sugs:
+                cached_samples.append(sugs)
+
+    if not cached_samples:
+        return {"is_exposed": False, "rank": None, "matched_text": "", "suggestions": []}
+
+    exposed_hits = []
+    unexposed_hits = []
+    for suggestions in cached_samples:
+        is_exp, rank, matched_text, top10 = _eval_suggestions(suggestions, clean_target)
+        entry = {
+            "is_exposed": is_exp,
+            "rank": rank,
+            "matched_text": matched_text,
+            "suggestions": top10,
+        }
+        if is_exp:
+            exposed_hits.append(entry)
+        else:
+            unexposed_hits.append(entry)
+
+    total_hits = len(exposed_hits) + len(unexposed_hits)
+    # 다수결(과반 노출 시 노출 인정)으로 엣지 샤드 편차 보정 및 동일 검색어 일관성 유지
+    if len(exposed_hits) * 2 >= total_hits and exposed_hits:
+        exposed_hits.sort(key=lambda x: x["rank"])
+        return exposed_hits[len(exposed_hits) // 2]
+
+    return unexposed_hits[0]
 
 def get_monthly_matrix(year, month, keywords, records, carry_over=True):
     month_records = [r for r in records if r["date"].startswith(f"{year}-{month:02d}")]
@@ -526,27 +555,41 @@ def main():
     hour = now_kst.hour
 
     cron_sched = os.environ.get("CRON_SCHEDULE", "").strip()
-    if cron_sched in ("45 23 * * *", "0 0 * * *"):
-        slot = "오전 09:00"
-    elif cron_sched in ("45 8 * * *", "0 9 * * *"):
+    if cron_sched in ("45 8 * * *", "0 9 * * *") and hour < 6:
         slot = "오후 18:00"
-        if hour < 6:
-            date_str = (now_kst - timedelta(days=1)).strftime("%Y-%m-%d")
+        date_str = (now_kst - timedelta(days=1)).strftime("%Y-%m-%d")
     else:
         slot = "오전 09:00" if hour < 14 else "오후 18:00"
+
+    hospitals_cfg = settings.get("hospitals", {})
+    active_hospitals = {slug: info for slug, info in hospitals_cfg.items() if info.get("active", True)}
 
     if not render_only:
         # 레코드 id는 기존 최대값 기준으로 부여 (로컬/클라우드 병합 시 충돌 방지)
         next_id = max([r.get("id", 0) for r in records] + [0]) + 1
 
-        # 2. Check keywords
+        # 2. Check keywords (active 병원 및 active 키워드만 점검)
         all_kws = settings.get("keywords", [])
-        active_kws = [k for k in all_kws if k.get("active", True)]
+        active_kws = [
+            k for k in all_kws
+            if k.get("active", True) and k.get("hospital") in active_hospitals
+        ]
         new_records_count = 0
 
         print(f"[*] Checking {len(active_kws)} active keywords for {date_str} {slot}...")
+        query_cache = {}
         for k in active_kws:
-            res = check_youtube_autocomplete(k["query"], k["target"])
+            q_str = k["query"]
+            if q_str not in query_cache:
+                samples_list = []
+                for idx in range(5):
+                    if idx > 0:
+                        time.sleep(0.12)
+                    sugs = _fetch_yt_suggestions(q_str)
+                    if sugs:
+                        samples_list.append(sugs)
+                query_cache[q_str] = samples_list
+            res = check_youtube_autocomplete(q_str, k["target"], cached_samples=query_cache[q_str])
             rec = {
                 "id": next_id,
                 "timestamp": f"{date_str} {time_str}",
@@ -586,8 +629,8 @@ def main():
     else:
         print("[*] --render-only mode: skipping live API checks, rendering HTML from records.json")
 
-    # 3. Render HTMLs for all hospitals in settings
-    target_hospitals = list(settings.get("hospitals", {}).keys())
+    # 3. Render HTMLs for active hospitals in settings
+    target_hospitals = list(active_hospitals.keys())
     months_to_render = iter_months(2026, 9, now_kst.year, now_kst.month)
     default_file = month_filename(now_kst.year, now_kst.month)
 
