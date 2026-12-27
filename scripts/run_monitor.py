@@ -10,29 +10,45 @@ from datetime import datetime, timezone, timedelta
 import calendar
 
 KST = timezone(timedelta(hours=9))
+SECRET_RANK_HOURS = [9, 11, 13, 15, 17, 19]
+SECRET_HOURLY_START_DATE = "2026-12-24"
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(BASE_DIR, "data")
 SETTINGS_FILE = os.path.join(DATA_DIR, "settings.json")
 RECORDS_FILE = os.path.join(DATA_DIR, "records.json")
 
 def slot_key(slot):
-    """슬롯 표기(AM/PM/오전 09:00/깨진 인코딩 포함)를 AM/PM으로 정규화"""
+    """슬롯 표기(AM/PM/오전 09:00/시간대별 체크)를 고유 키로 정규화"""
     s = slot or ""
+    if "순위" in s or "체크" in s:
+        try:
+            h = int(s.split(":")[0])
+            return f"HOURLY_{h:02d}"
+        except Exception:
+            return s.strip()
     if "09:00" in s or "AM" in s or "오전" in s:
         return "AM"
     return "PM"
 
 def _fetch_yt_suggestions(query):
     encoded_q = urllib.parse.quote(query)
+    mobile_ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
+    desktop_ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     urls = [
-        f"https://www.youtube.com/complete/search?ds=yt&hl=ko&gl=KR&client=youtube&gs_ri=youtube&ytvs=1&cp={len(query)}&q={encoded_q}",
-        f"https://suggestqueries.google.com/complete/search?client=youtube&ds=yt&hl=ko&gl=KR&q={encoded_q}",
+        (
+            f"https://m.youtube.com/complete/search?client=youtube-reduced&hl=ko&gl=kr&ds=yt&q={encoded_q}",
+            {"User-Agent": mobile_ua, "Accept-Language": "ko-KR,ko;q=0.9", "Referer": "https://m.youtube.com/"},
+        ),
+        (
+            f"https://www.youtube.com/complete/search?ds=yt&hl=ko&gl=KR&client=youtube&gs_ri=youtube&ytvs=1&cp={len(query)}&q={encoded_q}",
+            {"User-Agent": desktop_ua, "Accept-Language": "ko-KR,ko;q=0.9", "Referer": "https://www.youtube.com/"},
+        ),
+        (
+            f"https://suggestqueries.google.com/complete/search?client=youtube&ds=yt&hl=ko&gl=KR&q={encoded_q}",
+            {"User-Agent": mobile_ua, "Accept-Language": "ko-KR,ko;q=0.9", "Referer": "https://m.youtube.com/"},
+        ),
     ]
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        "Accept-Language": "ko-KR,ko;q=0.9",
-    }
-    for url in urls:
+    for url, headers in urls:
         try:
             req = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(req, timeout=10) as res:
@@ -97,9 +113,11 @@ def get_monthly_matrix(year, month, keywords, records, carry_over=True):
 
     organized = {}
     for r in month_records:
+        slot = r.get("slot") or ""
+        if "순위" in slot or "체크" in slot:
+            continue
         d = r["date"]
         kid = r["keyword_id"]
-        slot = r["slot"]
         if d not in organized:
             organized[d] = {}
         if kid not in organized[d]:
@@ -196,6 +214,128 @@ def get_monthly_matrix(year, month, keywords, records, carry_over=True):
 
     return days_data
 
+def get_secret_hourly_matrix(year, month, keywords, records):
+    month_prefix = f"{year}-{month:02d}"
+    kw_ids = {k["id"] for k in keywords}
+    _, num_days = calendar.monthrange(year, month)
+    if f"{year:04d}-{month:02d}-{num_days:02d}" < SECRET_HOURLY_START_DATE:
+        return []
+
+    hourly_map = {}
+    for r in records:
+        d = r.get("date") or ""
+        if not d.startswith(month_prefix) or d < SECRET_HOURLY_START_DATE:
+            continue
+        kid = r.get("keyword_id")
+        if kid not in kw_ids:
+            continue
+        slot = r.get("slot") or ""
+        if "순위" in slot or "체크" in slot:
+            try:
+                h = int(slot.split(":")[0])
+            except Exception:
+                continue
+            if h in SECRET_RANK_HOURS:
+                hourly_map.setdefault(d, {}).setdefault(kid, {})[h] = r
+
+    weekday_kr = ["월", "화", "수", "목", "금", "토", "일"]
+    rows = []
+    for day in range(1, num_days + 1):
+        d_str = f"{year}-{month:02d}-{day:02d}"
+        if d_str < SECRET_HOURLY_START_DATE:
+            continue
+        w_kr = weekday_kr[datetime(year, month, day).weekday()]
+        kw_slots = {}
+        for kw in keywords:
+            kid = kw["id"]
+            slots = {}
+            for h in SECRET_RANK_HOURS:
+                slots[h] = hourly_map.get(d_str, {}).get(kid, {}).get(h)
+            kw_slots[kid] = slots
+        rows.append({
+            "day": day,
+            "date": d_str,
+            "weekday": w_kr,
+            "is_weekend": (w_kr in ["토", "일"]),
+            "slots": kw_slots,
+        })
+    return rows
+
+def _fmt_slot_card_badge(rec):
+    if not rec:
+        return '<span class="slot-badge wait">점검 대기</span>'
+    if rec.get("is_exposed"):
+        return '<span class="slot-badge ok">✔ 노출 정상</span>'
+    return '<span class="slot-badge fail">✘ 미노출</span>'
+
+def _fmt_cell_rank_badge(rec):
+    if rec.get("is_exposed"):
+        return '<td><span class="badge-ok">✔ 노출</span></td>'
+    return '<td><span class="badge-fail">x</span></td>'
+
+def _render_secret_hourly_section(year, month, today_str, keywords, hourly_rows):
+    if not hourly_rows:
+        return ""
+    th1 = "".join([f'<th colspan="{len(SECRET_RANK_HOURS)}" class="kw-th">🔍 {kw["display_name"]} ({kw["query"]}) — 시간대별 체크</th>\n' for kw in keywords])
+    th2 = "".join([
+        "".join([f'<th class="sub-th">{h:02d}시</th>' for h in SECRET_RANK_HOURS]) + "\n"
+        for _ in keywords
+    ])
+    body_rows = ""
+    for row in hourly_rows:
+        d_str = row["date"]
+        d_num = row["day"]
+        w_kr = row["weekday"]
+        is_today = (d_str == today_str)
+        row_cls = "today-row" if is_today else ("weekend-row" if row["is_weekend"] else "")
+        row_cls_str = f' class="{row_cls}"' if row_cls else ""
+        w_style = ' style="color: #2563EB;"' if w_kr == "토" else (' style="color: #DC2626;"' if w_kr == "일" else "")
+        cells = f'<td><strong>{month:02d}/{d_num:02d}</strong></td><td{w_style}><strong>{w_kr}</strong></td>'
+        for kw in keywords:
+            kid = kw["id"]
+            slots = row["slots"].get(kid, {})
+            for h in SECRET_RANK_HOURS:
+                rec = slots.get(h)
+                if d_str > today_str:
+                    cells += '<td class="cell-future">-</td>'
+                elif rec:
+                    t_str = rec.get("time", "")[:5]
+                    if rec.get("is_exposed"):
+                        cells += f'<td><span class="badge-ok" title="{t_str} 모바일 점검">✔ 노출</span></td>'
+                    else:
+                        cells += f'<td><span class="badge-fail" title="{t_str} 모바일 점검 (미노출)">x</span></td>'
+                elif is_today:
+                    cells += '<td><span class="badge-wait">대기</span></td>'
+                else:
+                    cells += '<td class="cell-future">-</td>'
+        body_rows += f'<tr{row_cls_str}>{cells}</tr>\n'
+
+    return f'''
+    <div style="margin-bottom:24px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; padding:0 4px;">
+            <strong style="font-size:16px; color:#0F172A;">🕒 시간대별 모바일 노출 집중 체크 (12/24~ · 09/11/13/15/17/19시)</strong>
+            <span style="font-size:12px; color:#475569; background:#FFFFFF; border:1px solid #E2E8F0; padding:4px 10px; border-radius:6px; font-weight:700;">시크릿성형외과 전용 6타임 모바일 체크</span>
+        </div>
+        <div class="table-wrap" style="margin-bottom:0;">
+            <table>
+                <thead>
+                    <tr>
+                        <th rowspan="2" style="width: 70px;">날짜</th>
+                        <th rowspan="2" style="width: 50px;">요일</th>
+                        {th1}
+                    </tr>
+                    <tr>
+                        {th2}
+                    </tr>
+                </thead>
+                <tbody>
+                    {body_rows}
+                </tbody>
+            </table>
+        </div>
+    </div>
+    '''
+
 def month_filename(year, month):
     mapping = {
         (2026, 9): "sep.html",
@@ -274,6 +414,15 @@ def render_html(year, month, hosp_slug, settings, records):
 
     # Cards
     is_past_month = ((year, month) < (now_kst.year, now_kst.month))
+    secret_hourly_rows = get_secret_hourly_matrix(year, month, keywords, records) if hosp_slug == "secret" else []
+    target_hourly_row = None
+    if secret_hourly_rows:
+        target_date_for_card = target_summary_row["date"] if target_summary_row else today_str
+        for hr in secret_hourly_rows:
+            if hr["date"] == target_date_for_card:
+                target_hourly_row = hr
+                break
+
     detail_cards = ""
     for kw in keywords:
         kid = kw["id"]
@@ -281,8 +430,8 @@ def render_html(year, month, hosp_slug, settings, records):
         am_rec = kr.get("am")
         pm_rec = kr.get("pm")
 
-        am_badge = '<span class="slot-badge ok">✔ 노출 정상</span>' if (am_rec and am_rec.get("is_exposed")) else ('<span class="slot-badge fail">✘ 미노출</span>' if am_rec else '<span class="slot-badge wait">점검 대기</span>')
-        pm_badge = '<span class="slot-badge ok">✔ 노출 정상</span>' if (pm_rec and pm_rec.get("is_exposed")) else ('<span class="slot-badge fail">✘ 미노출</span>' if pm_rec else '<span class="slot-badge wait">점검 대기</span>')
+        am_badge = _fmt_slot_card_badge(am_rec)
+        pm_badge = _fmt_slot_card_badge(pm_rec)
 
         cnt = kr.get("consecutive_count", 0)
         rem_str = fmt_days(max(0.0, 30.0 - float(cnt)))
@@ -296,6 +445,24 @@ def render_html(year, month, hosp_slug, settings, records):
 
         slot1_label = f"마지막 오전 ({target_summary_row['date'][5:]})" if is_past_month else "🌅 오전 09:00 점검"
         slot2_label = f"마지막 오후 ({target_summary_row['date'][5:]})" if is_past_month else "🌇 오후 18:00 점검"
+
+        hourly_strip_html = ""
+        if hosp_slug == "secret" and target_hourly_row:
+            h_slots = target_hourly_row["slots"].get(kid, {})
+            pills = ""
+            for h in SECRET_RANK_HOURS:
+                h_rec = h_slots.get(h)
+                if h_rec and h_rec.get("is_exposed"):
+                    val_html = '<strong style="color:#065F46;">노출</strong>'
+                    bg = "#D1FAE5"
+                elif h_rec:
+                    val_html = '<span style="color:#991B1B;">미노출</span>'
+                    bg = "#FEE2E2"
+                else:
+                    val_html = '<span style="color:#64748B;">대기</span>'
+                    bg = "#F1F5F9"
+                pills += f'<div style="background:{bg}; border-radius:6px; padding:6px 4px; text-align:center; font-size:11px;"><div style="color:#475569;font-weight:700;">{h:02d}시</div><div>{val_html}</div></div>'
+            hourly_strip_html = f'<div style="display:grid; grid-template-columns:repeat(6, 1fr); gap:6px; margin-top:10px; padding-top:10px; border-top:1px dashed #E2E8F0;">{pills}</div>'
 
         detail_cards += f'''
         <div class="today-card">
@@ -316,6 +483,7 @@ def render_html(year, month, hosp_slug, settings, records):
                     {pm_badge}
                 </div>
             </div>
+            {hourly_strip_html}
         </div>
         '''
 
@@ -347,14 +515,14 @@ def render_html(year, month, hosp_slug, settings, records):
                 td_cells += '<td class="cell-future">-</td><td class="cell-future">-</td><td class="cell-future">-</td><td class="cell-future">-</td>'
             else:
                 if am_rec:
-                    am_html = '<td><span class="badge-ok">✔ 노출</span></td>' if am_rec.get("is_exposed") else '<td><span class="badge-fail">x</span></td>'
+                    am_html = _fmt_cell_rank_badge(am_rec)
                 elif is_today:
                     am_html = '<td><span class="badge-wait">점검 대기</span></td>'
                 else:
                     am_html = '<td><span class="badge-fail">x</span></td>'
 
                 if pm_rec:
-                    pm_html = '<td><span class="badge-ok">✔ 노출</span></td>' if pm_rec.get("is_exposed") else '<td><span class="badge-fail">x</span></td>'
+                    pm_html = _fmt_cell_rank_badge(pm_rec)
                 elif is_today:
                     pm_html = '<td><span class="badge-wait">점검 대기</span></td>'
                 else:
@@ -415,6 +583,17 @@ def render_html(year, month, hosp_slug, settings, records):
         <span class="month-tab-label">📅 점검 월 선택:</span>
         {"".join(month_tabs)}
     </div>'''
+
+    header_meta = (
+        "24시간 클라우드 무인 자동 점검 · 정기 09:00 / 18:00 · 모바일 2시간 집중 체크(12/24~): 09/11/13/15/17/19시"
+        if (hosp_slug == "secret" and secret_hourly_rows)
+        else "24시간 클라우드 무인 자동 점검 · 모바일 기준 매일 09:00 / 18:00 정기 점검 갱신"
+    )
+    secret_hourly_section_html = (
+        _render_secret_hourly_section(year, month, today_str, keywords, secret_hourly_rows)
+        if (hosp_slug == "secret" and secret_hourly_rows)
+        else ""
+    )
 
     html = f"""<!DOCTYPE html>
 <html lang="ko">
@@ -481,7 +660,7 @@ def render_html(year, month, hosp_slug, settings, records):
         <div class="header-top">
             <div>
                 <h1>🎥 {h_name} 유튜브 자동완성 실시간 모니터링 관제센터</h1>
-                <div class="header-meta">24시간 클라우드 무인 자동 점검 · 매일 09:00 / 18:00 정기 점검 갱신</div>
+                <div class="header-meta">{header_meta}</div>
             </div>
             <div>
                 <span style="display: inline-block; padding: 6px 14px; background: #EFF6FF; color: #1D4ED8; border: 1px solid #BFDBFE; border-radius: 9999px; font-size: 12px; font-weight: 800;">{h_name} 전용 관제센터</span>
@@ -507,6 +686,8 @@ def render_html(year, month, hosp_slug, settings, records):
     <div class="today-card-grid">
         {detail_cards}
     </div>
+
+    {secret_hourly_section_html}
 
     <div class="table-wrap">
         <table>
@@ -539,6 +720,15 @@ def render_html(year, month, hosp_slug, settings, records):
 
 def main():
     render_only = "--render-only" in sys.argv
+    secret_only = "--secret-only" in sys.argv
+    forced_hour = None
+    if "--hour" in sys.argv:
+        try:
+            h_idx = sys.argv.index("--hour")
+            forced_hour = int(sys.argv[h_idx + 1])
+        except Exception:
+            forced_hour = None
+
     print("=" * 60)
     print("🚀 [Cloud Monitor & Static Site Builder Running]")
     print("=" * 60)
@@ -555,9 +745,19 @@ def main():
     hour = now_kst.hour
 
     cron_sched = os.environ.get("CRON_SCHEDULE", "").strip()
-    if cron_sched in ("45 8 * * *", "0 9 * * *") and hour < 6:
+    if cron_sched == "0 2,4,6,8,10 * * *" or os.environ.get("SECRET_ONLY", "").strip().lower() == "true":
+        secret_only = True
+
+    if secret_only:
+        target_h = forced_hour if forced_hour is not None else min(SECRET_RANK_HOURS, key=lambda h: abs(h - hour))
+        slot = f"{target_h:02d}:00 체크"
+    elif cron_sched == "45 23 * * *":
+        # 오전 08:45 KST cron이 GitHub 큐 지연으로 14시 이후 실행돼도 오전 슬롯으로 고정
+        slot = "오전 09:00"
+    elif cron_sched in ("45 8 * * *", "0 9 * * *"):
         slot = "오후 18:00"
-        date_str = (now_kst - timedelta(days=1)).strftime("%Y-%m-%d")
+        if hour < 8:
+            date_str = (now_kst - timedelta(days=1)).strftime("%Y-%m-%d")
     else:
         slot = "오전 09:00" if hour < 14 else "오후 18:00"
 
@@ -568,11 +768,13 @@ def main():
         # 레코드 id는 기존 최대값 기준으로 부여 (로컬/클라우드 병합 시 충돌 방지)
         next_id = max([r.get("id", 0) for r in records] + [0]) + 1
 
-        # 2. Check keywords (active 병원 및 active 키워드만 점검)
+        # 2. Check keywords (active 병원 및 active 키워드만 점검; --secret-only 시 시크릿만)
         all_kws = settings.get("keywords", [])
         active_kws = [
             k for k in all_kws
-            if k.get("active", True) and k.get("hospital") in active_hospitals
+            if k.get("active", True)
+            and k.get("hospital") in active_hospitals
+            and (not secret_only or k.get("hospital") == "secret")
         ]
         new_records_count = 0
 
@@ -601,7 +803,7 @@ def main():
                 "target": k["target"],
                 "display_name": k["display_name"],
                 "is_exposed": 1 if res["is_exposed"] else 0,
-                "rank": res["rank"],
+                "rank": None if secret_only else res["rank"],
                 "matched_text": res["matched_text"],
                 "suggestions_json": json.dumps(res["suggestions"], ensure_ascii=False),
                 "contract_day": 0
@@ -620,7 +822,26 @@ def main():
                 next_id += 1
                 new_records_count += 1
 
-            print(f"  - [{k['hospital']}] {k['display_name']} -> exposed={res['is_exposed']}, rank={res['rank']}")
+            # 오전 정기 점검(45 23 * * *) 시 시크릿성형외과 09:00 체크 슬롯도 동시 기록
+            if (not secret_only) and cron_sched == "45 23 * * *" and k.get("hospital") == "secret":
+                rec_09 = dict(rec)
+                rec_09["slot"] = "09:00 체크"
+                rec_09["rank"] = None
+                ex_09 = None
+                for idx, r in enumerate(records):
+                    if r["date"] == date_str and slot_key(r["slot"]) == "HOURLY_09" and r["keyword_id"] == k["id"]:
+                        ex_09 = idx
+                        break
+                if ex_09 is not None:
+                    rec_09["id"] = records[ex_09].get("id", next_id)
+                    records[ex_09] = rec_09
+                else:
+                    rec_09["id"] = next_id
+                    records.append(rec_09)
+                    next_id += 1
+                    new_records_count += 1
+
+            print(f"  - [{k['hospital']}] {k['display_name']} -> exposed={res['is_exposed']}")
 
         # Save records.json
         with open(RECORDS_FILE, "w", encoding="utf-8") as f:

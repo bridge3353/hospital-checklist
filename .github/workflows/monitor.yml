@@ -2,10 +2,20 @@ name: YouTube Autocomplete Monitor
 
 on:
   schedule:
-    # GitHub cron은 UTC 기준: 23:45 UTC = 08:45 KST, 08:45 UTC = 17:45 KST (:00 정시 대기열 지연 방지)
+    # GitHub cron은 UTC 기준:
+    # - 23:45 UTC = 08:45 KST (전체 4개 병원 오전 점검 + 시크릿 09시 체크 동시 기록)
+    # - 08:45 UTC = 17:45 KST (전체 4개 병원 오후 점검)
+    # - 02,04,06,08,10 UTC = 11,13,15,17,19 KST (시크릿성형외과 전용 2시간 모바일 노출 체크)
     - cron: "45 23 * * *"
     - cron: "45 8 * * *"
+    - cron: "0 2,4,6,8,10 * * *"
   workflow_dispatch:
+    inputs:
+      secret_only:
+        description: "Run Secret PS 2h check only"
+        required: false
+        default: "false"
+        type: string
 
 permissions:
   contents: write
@@ -28,6 +38,7 @@ jobs:
       - name: Run monitor (check + render)
         env:
           CRON_SCHEDULE: ${{ github.event.schedule }}
+          SECRET_ONLY: ${{ inputs.secret_only }}
         run: python scripts/run_monitor.py
 
       - name: Commit and push
