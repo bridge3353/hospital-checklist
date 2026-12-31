@@ -721,6 +721,9 @@ def render_html(year, month, hosp_slug, settings, records):
 def main():
     render_only = "--render-only" in sys.argv
     secret_only = "--secret-only" in sys.argv
+    # 시크릿성형외과는 한국 IP(로컬 PC)에서만 점검: 해외 IP(GitHub Actions)는 결과가 달라 오탐 발생
+    local_secret = "--local-secret" in sys.argv
+    in_cloud = os.environ.get("GITHUB_ACTIONS", "").lower() == "true"
     forced_hour = None
     if "--hour" in sys.argv:
         try:
@@ -753,7 +756,16 @@ def main():
     if cron_sched == "0 2,4,6,8,10 * * *" or os.environ.get("SECRET_ONLY", "").strip().lower() == "true":
         secret_only = True
 
-    if secret_only:
+    extra_slots = []
+    if local_secret:
+        target_h = forced_hour if forced_hour is not None else now_kst.hour
+        if target_h == 18:
+            slot = "오후 18:00"
+        else:
+            slot = f"{target_h:02d}:00 체크"
+            if target_h == 9:
+                extra_slots.append("오전 09:00")
+    elif secret_only:
         target_h = forced_hour if forced_hour is not None else min(SECRET_RANK_HOURS, key=lambda h: abs(h - hour))
         slot = f"{target_h:02d}:00 체크"
     elif cron_sched == "45 23 * * *":
@@ -779,7 +791,8 @@ def main():
             k for k in all_kws
             if k.get("active", True)
             and k.get("hospital") in active_hospitals
-            and (not secret_only or k.get("hospital") == "secret")
+            and ((not secret_only and not local_secret) or k.get("hospital") == "secret")
+            and not (in_cloud and k.get("hospital") == "secret")
         ]
         new_records_count = 0
 
@@ -813,24 +826,25 @@ def main():
                 "suggestions_json": json.dumps(res["suggestions"], ensure_ascii=False),
                 "contract_day": 0
             }
-            # Update or append (한 번 노출된 슬롯은 영구적으로 노출 유지)
-            existing_idx = None
-            for idx, r in enumerate(records):
-                if r["date"] == date_str and slot_key(r["slot"]) == slot_key(slot) and r["keyword_id"] == k["id"]:
-                    existing_idx = idx
-                    break
-
-            if existing_idx is not None:
-                prev_rec = records[existing_idx]
-                if prev_rec.get("is_exposed") and not rec.get("is_exposed"):
-                    rec = prev_rec
+            # Update or append (같은 날짜·슬롯 재점검 시 최신 실측값으로 교체)
+            for s_name in [slot] + extra_slots:
+                rec_s = dict(rec)
+                rec_s["slot"] = s_name
+                if s_name.endswith("체크"):
+                    rec_s["rank"] = None
+                existing_idx = None
+                for idx, r in enumerate(records):
+                    if r["date"] == date_str and slot_key(r["slot"]) == slot_key(s_name) and r["keyword_id"] == k["id"]:
+                        existing_idx = idx
+                        break
+                if existing_idx is not None:
+                    rec_s["id"] = records[existing_idx].get("id", next_id)
+                    records[existing_idx] = rec_s
                 else:
-                    rec["id"] = prev_rec.get("id", next_id)
-                records[existing_idx] = rec
-            else:
-                records.append(rec)
-                next_id += 1
-                new_records_count += 1
+                    rec_s["id"] = next_id
+                    records.append(rec_s)
+                    next_id += 1
+                    new_records_count += 1
 
             # 오전 정기 점검(45 23 * * * 또는 08~13시 오전 실행) 시 시크릿성형외과 09:00 체크 슬롯도 동시 기록
             if (not secret_only) and slot == "오전 09:00" and k.get("hospital") == "secret" and date_str >= SECRET_HOURLY_START_DATE:
@@ -843,10 +857,7 @@ def main():
                         ex_09 = idx
                         break
                 if ex_09 is not None:
-                    if records[ex_09].get("is_exposed") and not rec_09.get("is_exposed"):
-                        rec_09 = records[ex_09]
-                    else:
-                        rec_09["id"] = records[ex_09].get("id", next_id)
+                    rec_09["id"] = records[ex_09].get("id", next_id)
                     records[ex_09] = rec_09
                 else:
                     rec_09["id"] = next_id
