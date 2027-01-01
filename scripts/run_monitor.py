@@ -30,26 +30,6 @@ def slot_key(slot):
         return "AM"
     return "PM"
 
-def _parse_yt_suggestions(raw):
-    match = re.search(r'\((.*)\)', raw)
-    data = json.loads(match.group(1)) if match else json.loads(raw.lstrip(")]}'\n "))
-    if len(data) > 1 and isinstance(data[1], list):
-        return [item[0] if isinstance(item, list) else str(item) for item in data[1]]
-    return []
-
-def _fetch_from_urls(query, urls):
-    for url, headers in urls:
-        try:
-            req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=10) as res:
-                raw = res.read().decode("utf-8", errors="ignore")
-            items = _parse_yt_suggestions(raw)
-            if items:
-                return items
-        except Exception as e:
-            print(f"Error fetching [{query}] from {url[:45]}: {e}")
-    return []
-
 def _fetch_yt_suggestions(query):
     encoded_q = urllib.parse.quote(query)
     mobile_ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
@@ -68,19 +48,21 @@ def _fetch_yt_suggestions(query):
             {"User-Agent": mobile_ua, "Accept-Language": "ko-KR,ko;q=0.9", "Referer": "https://m.youtube.com/"},
         ),
     ]
-    return _fetch_from_urls(query, urls)
-
-def _fetch_yt_suggestions_alt(query):
-    """보조 추천어 목록(client=firefox) 조회 — 유튜브가 동시에 운영하는 B 목록 확인용"""
-    encoded_q = urllib.parse.quote(query)
-    desktop_ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-    urls = [
-        (
-            f"https://suggestqueries.google.com/complete/search?client=firefox&hl=ko&gl=kr&ds=yt&q={encoded_q}",
-            {"User-Agent": desktop_ua, "Accept-Language": "ko-KR,ko;q=0.9"},
-        ),
-    ]
-    return _fetch_from_urls(query, urls)
+    for url, headers in urls:
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=10) as res:
+                raw = res.read().decode("utf-8", errors="ignore")
+            match = re.search(r'\((.*)\)', raw)
+            if match:
+                data = json.loads(match.group(1))
+            else:
+                data = json.loads(raw.lstrip(")]}'\n "))
+            if len(data) > 1 and isinstance(data[1], list):
+                return [item[0] if isinstance(item, list) else str(item) for item in data[1]]
+        except Exception as e:
+            print(f"Error fetching [{query}] from {url[:45]}: {e}")
+    return []
 
 def _collect_samples(query, fetch_fn, samples=5):
     collected = []
@@ -743,9 +725,7 @@ def render_html(year, month, hosp_slug, settings, records):
 def main():
     render_only = "--render-only" in sys.argv
     secret_only = "--secret-only" in sys.argv
-    # 시크릿성형외과는 한국 IP(로컬 PC)에서만 점검: 해외 IP(GitHub Actions)는 결과가 달라 오탐 발생
     local_secret = "--local-secret" in sys.argv
-    in_cloud = os.environ.get("GITHUB_ACTIONS", "").lower() == "true"
     forced_hour = None
     if "--hour" in sys.argv:
         try:
@@ -779,17 +759,19 @@ def main():
         secret_only = True
 
     extra_slots = []
-    if local_secret:
-        target_h = forced_hour if forced_hour is not None else now_kst.hour
+    if local_secret or secret_only:
+        if forced_hour is not None:
+            target_h = forced_hour
+        elif local_secret:
+            target_h = now_kst.hour
+        else:
+            target_h = min(SECRET_RANK_HOURS, key=lambda h: abs(h - hour))
         if target_h == 18:
             slot = "오후 18:00"
         else:
             slot = f"{target_h:02d}:00 체크"
             if target_h == 9:
                 extra_slots.append("오전 09:00")
-    elif secret_only:
-        target_h = forced_hour if forced_hour is not None else min(SECRET_RANK_HOURS, key=lambda h: abs(h - hour))
-        slot = f"{target_h:02d}:00 체크"
     elif cron_sched == "45 23 * * *":
         # 오전 08:45 KST cron이 GitHub 큐 지연으로 14시 이후 실행돼도 오전 슬롯으로 고정
         slot = "오전 09:00"
@@ -807,31 +789,23 @@ def main():
         # 레코드 id는 기존 최대값 기준으로 부여 (로컬/클라우드 병합 시 충돌 방지)
         next_id = max([r.get("id", 0) for r in records] + [0]) + 1
 
-        # 2. Check keywords (active 병원 및 active 키워드만 점검; --secret-only 시 시크릿만)
+        # 2. Check keywords (active 병원 및 active 키워드만 점검; --secret-only/--local-secret 시 시크릿만)
         all_kws = settings.get("keywords", [])
         active_kws = [
             k for k in all_kws
             if k.get("active", True)
             and k.get("hospital") in active_hospitals
             and ((not secret_only and not local_secret) or k.get("hospital") == "secret")
-            and not (in_cloud and k.get("hospital") == "secret")
         ]
         new_records_count = 0
 
         print(f"[*] Checking {len(active_kws)} active keywords for {date_str} {slot}...")
         query_cache = {}
-        alt_query_cache = {}
         for k in active_kws:
             q_str = k["query"]
             if q_str not in query_cache:
                 query_cache[q_str] = _collect_samples(q_str, _fetch_yt_suggestions, samples=5)
             res = check_youtube_autocomplete(q_str, k["target"], cached_samples=query_cache[q_str])
-            if not res["is_exposed"]:
-                if q_str not in alt_query_cache:
-                    alt_query_cache[q_str] = _collect_samples(q_str, _fetch_yt_suggestions_alt, samples=5)
-                alt_res = check_youtube_autocomplete(q_str, k["target"], cached_samples=alt_query_cache[q_str])
-                if alt_res["is_exposed"]:
-                    res = alt_res
             rec = {
                 "id": next_id,
                 "timestamp": f"{date_str} {time_str}",
@@ -843,7 +817,7 @@ def main():
                 "target": k["target"],
                 "display_name": k["display_name"],
                 "is_exposed": 1 if res["is_exposed"] else 0,
-                "rank": None if secret_only else res["rank"],
+                "rank": None if slot.endswith("체크") else res["rank"],
                 "matched_text": res["matched_text"],
                 "suggestions_json": json.dumps(res["suggestions"], ensure_ascii=False),
                 "contract_day": 0
