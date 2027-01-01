@@ -30,6 +30,26 @@ def slot_key(slot):
         return "AM"
     return "PM"
 
+def _parse_yt_suggestions(raw):
+    match = re.search(r'\((.*)\)', raw)
+    data = json.loads(match.group(1)) if match else json.loads(raw.lstrip(")]}'\n "))
+    if len(data) > 1 and isinstance(data[1], list):
+        return [item[0] if isinstance(item, list) else str(item) for item in data[1]]
+    return []
+
+def _fetch_from_urls(query, urls):
+    for url, headers in urls:
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=10) as res:
+                raw = res.read().decode("utf-8", errors="ignore")
+            items = _parse_yt_suggestions(raw)
+            if items:
+                return items
+        except Exception as e:
+            print(f"Error fetching [{query}] from {url[:45]}: {e}")
+    return []
+
 def _fetch_yt_suggestions(query):
     encoded_q = urllib.parse.quote(query)
     mobile_ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
@@ -48,21 +68,29 @@ def _fetch_yt_suggestions(query):
             {"User-Agent": mobile_ua, "Accept-Language": "ko-KR,ko;q=0.9", "Referer": "https://m.youtube.com/"},
         ),
     ]
-    for url, headers in urls:
-        try:
-            req = urllib.request.Request(url, headers=headers)
-            with urllib.request.urlopen(req, timeout=10) as res:
-                raw = res.read().decode("utf-8", errors="ignore")
-            match = re.search(r'\((.*)\)', raw)
-            if match:
-                data = json.loads(match.group(1))
-            else:
-                data = json.loads(raw.lstrip(")]}'\n "))
-            if len(data) > 1 and isinstance(data[1], list):
-                return [item[0] if isinstance(item, list) else str(item) for item in data[1]]
-        except Exception as e:
-            print(f"Error fetching [{query}] from {url[:45]}: {e}")
-    return []
+    return _fetch_from_urls(query, urls)
+
+def _fetch_yt_suggestions_alt(query):
+    """보조 추천어 목록(client=firefox) 조회 — 유튜브가 동시에 운영하는 B 목록 확인용"""
+    encoded_q = urllib.parse.quote(query)
+    desktop_ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    urls = [
+        (
+            f"https://suggestqueries.google.com/complete/search?client=firefox&hl=ko&gl=kr&ds=yt&q={encoded_q}",
+            {"User-Agent": desktop_ua, "Accept-Language": "ko-KR,ko;q=0.9"},
+        ),
+    ]
+    return _fetch_from_urls(query, urls)
+
+def _collect_samples(query, fetch_fn, samples=5):
+    collected = []
+    for idx in range(samples):
+        if idx > 0:
+            time.sleep(0.12)
+        sugs = fetch_fn(query)
+        if sugs:
+            collected.append(sugs)
+    return collected
 
 def _eval_suggestions(suggestions, clean_target):
     for i, s in enumerate(suggestions[:10], 1):
@@ -73,13 +101,7 @@ def _eval_suggestions(suggestions, clean_target):
 def check_youtube_autocomplete(query, target, samples=5, cached_samples=None):
     clean_target = target.replace(" ", "").lower()
     if cached_samples is None:
-        cached_samples = []
-        for idx in range(samples):
-            if idx > 0:
-                time.sleep(0.12)
-            sugs = _fetch_yt_suggestions(query)
-            if sugs:
-                cached_samples.append(sugs)
+        cached_samples = _collect_samples(query, _fetch_yt_suggestions, samples=samples)
 
     if not cached_samples:
         return {"is_exposed": False, "rank": None, "matched_text": "", "suggestions": []}
@@ -798,18 +820,18 @@ def main():
 
         print(f"[*] Checking {len(active_kws)} active keywords for {date_str} {slot}...")
         query_cache = {}
+        alt_query_cache = {}
         for k in active_kws:
             q_str = k["query"]
             if q_str not in query_cache:
-                samples_list = []
-                for idx in range(5):
-                    if idx > 0:
-                        time.sleep(0.12)
-                    sugs = _fetch_yt_suggestions(q_str)
-                    if sugs:
-                        samples_list.append(sugs)
-                query_cache[q_str] = samples_list
+                query_cache[q_str] = _collect_samples(q_str, _fetch_yt_suggestions, samples=5)
             res = check_youtube_autocomplete(q_str, k["target"], cached_samples=query_cache[q_str])
+            if not res["is_exposed"]:
+                if q_str not in alt_query_cache:
+                    alt_query_cache[q_str] = _collect_samples(q_str, _fetch_yt_suggestions_alt, samples=5)
+                alt_res = check_youtube_autocomplete(q_str, k["target"], cached_samples=alt_query_cache[q_str])
+                if alt_res["is_exposed"]:
+                    res = alt_res
             rec = {
                 "id": next_id,
                 "timestamp": f"{date_str} {time_str}",
